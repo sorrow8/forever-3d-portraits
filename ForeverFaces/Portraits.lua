@@ -40,6 +40,7 @@ local RETRIES = 3        -- load checks, and retries of a failed load out of com
 local RETRY_DELAY = 1    -- seconds between those retries
 local RECHECK = 0.5      -- seconds between looks at the portraits that stayed flat
 local RETRY_FLAT = 5     -- seconds between tries for one of them
+local REPAIRS = 3        -- reloads of a model that shows nothing, for one unit
 
 local entries = {} -- [texture] = { unit, guid, alpha, round, framed, model, back, cover, fade, shade, tint, ring, desat, r, g, b, dirty, loaded, checking, loadTime, shown, hiding, tinted, blocked, w, h }
 local Swapped -- defined with the events below
@@ -71,7 +72,8 @@ end
 local function Category(unit)
 	unit = unit:lower()
 	if unit == "npc" or unit == "questnpc" then return "npc" end
-	if unit:find("^party") or unit:find("^raid") then return "party" end
+	-- by the token's number: a player's name (the ready check passes one) can start with "party" or "raid" too
+	if unit:find("^party%d") or unit:find("^partypet%d") or unit:find("^raid%d") or unit:find("^raidpet%d") then return "party" end
 	return "units"
 end
 
@@ -163,12 +165,21 @@ local function OnUnitFrame(texture)
 	return false
 end
 
--- Only for the load check below: the model is cleared before a new unit, so
--- a file ID is the new unit's.
+-- For the load check and the look at shown models below: the model is cleared
+-- before a new unit, so a file ID is the new unit's. A secret one can't be
+-- tested and counts as loaded.
 local function Loaded(model)
 	if not model.GetModelFileID then return true end
 	local id = model:GetModelFileID()
+	if Secret(id) then return true end
 	return id ~= nil and id ~= 0
+end
+
+-- the background and the soft edge over the model in the unit's colour (see BackColor)
+local function Paint(e)
+	local r, g, b = BackColor(e.unit)
+	e.disc:SetColorTexture(r, g, b, 1)
+	e.fade:SetVertexColor(r, g, b, 1)
 end
 
 -- Showing --------------------------------------------------------------------------
@@ -202,11 +213,10 @@ local function Show3D(texture)
 	e.showing = false
 	e.model:SetAlpha(1)
 	e.back:SetShown(DB().background)
-	local r, g, b = BackColor(e.unit)
-	e.disc:SetColorTexture(r, g, b, 1)
-	e.fade:SetVertexColor(r, g, b, 1)
+	Paint(e)
 	e.cover:SetShown(e.round and DB().background)
-	if e.ring then e.ring:Show() end
+	-- the copied ring is for a window; a unit frame's own ring is already over the model
+	if e.ring then e.ring:SetShown(not e.framed) end
 	e.shown = true
 	ApplyTint(e)
 	e.hiding = true
@@ -502,12 +512,13 @@ end
 -- it. A party member's portrait lasts for hours: whatever left it flat (the
 -- member out of sight when the group formed, a load that failed or never
 -- reported) would stay, and the game redraws nothing when the member comes
--- back into sight. So a portrait on a unit frame that should show a model and
--- doesn't is tried again.
+-- back into sight. So a portrait that should show a model and doesn't is
+-- tried again, on a unit frame and in a window.
 local function Recheck()
 	local now = GetTime()
 	local combat = InCombatLockdown()
 	for texture, e in pairs(entries) do
+		local visible = texture:IsVisible()
 		-- under a model the flat picture stays hidden, whatever gave it its alpha back
 		if e.shown then
 			local alpha = texture:GetAlpha()
@@ -516,9 +527,27 @@ local function Recheck()
 				texture:SetAlpha(0)
 				e.hiding = false
 			end
+			if visible and e.unit and e.model then
+				-- a portrait the game colours every frame (the target of target) is
+				-- tinted only when the colour changes; the unit's own state is looked at here
+				if (e.desat or Tinted(e.unit)) ~= e.tinted then ApplyTint(e) end
+				-- a model that counts as shown but holds nothing (an empty circle):
+				-- its unit is loaded again, a few times for one unit at most
+				if not e.checking and now - math.max(e.tried or 0, e.looked or 0) >= RETRY_FLAT then
+					e.looked = now
+					if Loaded(e.model) then
+						e.repairs = nil
+					elseif (e.repairs or 0) < REPAIRS then
+						e.repairs = (e.repairs or 0) + 1
+						e.tried = now
+						Reload(texture)
+					end
+				end
+			end
 		end
-		if e.unit and e.framed and not e.shown and not e.checking and not e.retrying
-			and now - (e.tried or 0) >= RETRY_FLAT and texture:IsVisible() and Wanted(texture, e) then
+		-- a window's portrait too (a merchant whose model was slow to load)
+		if e.unit and not e.shown and not e.checking and not e.retrying
+			and now - (e.tried or 0) >= RETRY_FLAT and visible and Wanted(texture, e) then
 			e.tried = now
 			-- in combat a failed load waits for its end
 			if not (combat and (e.blocked or pending[texture])) then
@@ -565,18 +594,21 @@ local function Hook(texture)
 		local e = entries[texture]
 		-- only unit frames tint their portrait to show a state
 		if not e or not e.framed then return end
-		e.desat = false
+		local desat = false
 		if texture.IsDesaturated then
 			local d = texture:IsDesaturated()
-			if not Secret(d) and d then e.desat = true end
+			if not Secret(d) and d then desat = true end
 		end
-		e.r, e.g, e.b = 1, 1, 1
+		local r, g, b = 1, 1, 1
 		if texture.GetVertexColor then
-			local r, g, b = texture:GetVertexColor()
-			if not (Secret(r) or Secret(g) or Secret(b)) and r and g and b then
-				e.r, e.g, e.b = r, g, b
+			local vr, vg, vb = texture:GetVertexColor()
+			if not (Secret(vr) or Secret(vg) or Secret(vb)) and vr and vg and vb then
+				r, g, b = vr, vg, vb
 			end
 		end
+		-- the target of target is coloured anew every frame: the same colour, nothing to do
+		if desat == e.desat and r == e.r and g == e.g and b == e.b then return end
+		e.desat, e.r, e.g, e.b = desat, r, g, b
 		ApplyTint(e)
 	end
 	-- A colour can come with an alpha: the party frame resets its portrait with
@@ -617,6 +649,8 @@ local function OnPortrait(texture, unit)
 	local parent = texture:GetParent()
 	if parent and parent.InitializeIconAnchoring then return end
 	if PaperDollSidebarTab1 and texture == PaperDollSidebarTab1.Icon then return end
+	-- nor on an action button: the gamepad bars draw a unit's portrait as a button's icon
+	if parent and parent.IsObjectType and parent:IsObjectType("CheckButton") then return end
 	local e = entries[texture]
 	if not e then
 		if not BigEnough(texture) then return end
@@ -640,7 +674,7 @@ local function OnPortrait(texture, unit)
 	if e.unit ~= unit or e.guid ~= guid then
 		Flat(texture)
 		e.unit, e.guid, e.events = unit, guid, nil
-		e.dirty, e.blocked, e.retries = true, nil, nil
+		e.dirty, e.blocked, e.retries, e.repairs = true, nil, nil, nil
 	end
 	-- a party frame can draw its portrait before it is set up as a unit frame
 	if not e.framed and OnUnitFrame(texture) then
@@ -747,7 +781,7 @@ Swapped = function(pattern)
 		-- not when the game's own update for this event loaded it fresh already
 		if e.unit and e.guid == nil and e.unit:find(pattern) and e.loadTime ~= GetTime() then
 			Flat(texture)
-			e.dirty, e.blocked = true, nil
+			e.dirty, e.blocked, e.repairs = true, nil, nil
 			Refresh(texture)
 		end
 	end
@@ -758,9 +792,19 @@ end
 local function StateChanged(unit)
 	if not unit then return end
 	for texture, e in pairs(entries) do
-		if e.unit and e.model and Concerns(e, unit) and texture:IsVisible() then
+		-- on screen first: Concerns can ask the game about the unit
+		if e.unit and e.model and texture:IsVisible() and Concerns(e, unit) then
 			if (e.desat or Tinted(e.unit)) ~= e.tinted then ApplyTint(e) end
 		end
+	end
+end
+
+-- A unit turned hostile or friendly while on a portrait: a background in the
+-- unit's colour follows.
+local function ColorChanged(unit)
+	if not unit or not DB().classColor then return end
+	for texture, e in pairs(entries) do
+		if e.unit and e.shown and e.model and texture:IsVisible() and Concerns(e, unit) then Paint(e) end
 	end
 end
 
@@ -795,6 +839,7 @@ function ns.InitPortraits()
 	watcher:SetScript("OnEvent", function(_, event, unit)
 		if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" or event == "UNIT_CONNECTION" or event == "UNIT_FACTION" then
 			StateChanged(unit)
+			if event == "UNIT_FACTION" then ColorChanged(unit) end
 		elseif event == "PLAYER_TARGET_CHANGED" then
 			Swapped("^target")
 		elseif event == "PLAYER_FOCUS_CHANGED" then

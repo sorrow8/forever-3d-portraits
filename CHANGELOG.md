@@ -1,3 +1,14 @@
+# 1.0.12
+
+- A portrait that showed an empty dark circle instead of a face loads its model again by itself.
+- A portrait in a window (a merchant, a quest giver, the character window) that stayed flat because its model was slow to load turns 3D by itself, like the ones on unit frames.
+- No 3D model on the buttons of the gamepad action bars, where the game draws a unit's portrait as a button's icon.
+- "Background in unit colour" follows a unit that turns hostile or friendly while it is on the portrait.
+- Less work every frame while the target of your target is shown.
+- The ready check portrait no longer counts as a party one for a player whose name starts with "Party" or "Raid".
+- Help texts in the settings window match what the switches do: the ready check belongs to the first switch, there is no PvP window with a portrait, the size slider changes the size of the face.
+- Where the game keeps a mob's identity from addons (dungeons), the mob's portrait stays the game's picture. Nothing changed here, it is now written in the description.
+
 # 1.0.11
 
 - Party portraits stay 3D in a fight. The game showed its flat picture again over the 3D face every time the member's health changed, so the portrait looked still until the model was loaded anew.

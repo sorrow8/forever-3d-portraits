@@ -9,6 +9,7 @@ Forever 3D Portraits turns them into animated 3D portraits: your own frame, your
 - 3D models inside the round frame, under the ring and the level badge
 - Party frames and NPC windows (quests, gossip, merchants, trainers, bank and more)
 - Dead, ghost, offline and low-health units keep their 3D model with the game's grey, blue or red tint; the game's picture comes back only when a unit is out of sight
+- Where the game keeps a mob's identity from addons (dungeons), the mob's portrait stays the game's picture: an addon is not allowed to load its model there
 - The trade window's other player gets a round 3D portrait too
 - Adjustable portrait size; dark background or one in the unit's colour (class colour for players, name colour for NPCs)
 - English and Russian
