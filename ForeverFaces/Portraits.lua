@@ -29,7 +29,18 @@ local SIZE_MIN, SIZE_MAX, SIZE_DEFAULT = 0.70, 0.85, 80 -- size of the face in a
 -- it, and the dark edge between the model and the ring stays thin. A bigger
 -- face is shown by bringing the camera closer, not by a bigger square. On a
 -- window's portrait, which has no ring over it, the square stays at SIZE_MIN.
-local SQUARE = 0.85 -- the model square on a unit frame, whatever the face size: the dark edge starts at its sides
+-- The model square on a unit frame, whatever the face size. Its corners must
+-- end under the ring: on the target frame the ring's outer edge lies at about
+-- 0.57 of the portrait's width from the centre (measured on a screenshot), a
+-- corner of this square at 0.57. At 0.85 the corner came out past the ring
+-- wherever the model filled it (a wing, a crest of a big head).
+local SQUARE = 0.80
+-- Where the dark edge over the model starts on a unit frame. It is not tied to
+-- the square: a dark edge starting at the smaller square's sides is a thick
+-- inner frame (0.77 with the edge on it was too thick for the player). Between
+-- the square's side and this edge lies under a pixel of the model's cut, in
+-- the soft part of the fade.
+local EDGE = 0.85
 local FADE_EDGE = 0.70  -- media/fade.tga is fully opaque from this share of its radius out
 local CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 local FADE = "Interface\\AddOns\\" .. ADDON .. "\\media\\fade"
@@ -88,12 +99,60 @@ local function BigEnough(texture)
 	return w and h and math.min(w, h) >= MIN_SIZE
 end
 
+-- Windows that draw a 3D scene of their own (the transmogrifier's preview of
+-- your character and the like). A unit frame's model lying under such a
+-- window shows through its scene as a black shape of the model's head,
+-- although the window is drawn above it. So while one of these windows lies
+-- over a unit frame's portrait the model is put away; the flat picture takes
+-- its place, out of sight under the window.
+local SCENES = { "TransmogFrame", "DressUpFrame", "SideDressUpFrame", "CharacterFrame", "InspectFrame",
+	"CollectionsJournal", "WardrobeFrame" }
+
+-- left, bottom, right, top on the screen; nothing when the game keeps them back
+local function Box(region)
+	local left, bottom, width, height
+	if region.GetScaledRect then
+		left, bottom, width, height = region:GetScaledRect()
+	elseif region.GetRect and region.GetEffectiveScale then
+		left, bottom, width, height = region:GetRect()
+		local scale = region:GetEffectiveScale()
+		if Secret(left) or Secret(bottom) or Secret(width) or Secret(height) or Secret(scale) then return end
+		if not (left and bottom and width and height and scale) then return end
+		left, bottom, width, height = left * scale, bottom * scale, width * scale, height * scale
+	end
+	if Secret(left) or Secret(bottom) or Secret(width) or Secret(height) then return end
+	if not (left and bottom and width and height) then return end
+	return left, bottom, left + width, bottom + height
+end
+
+local function Covered(texture)
+	local l, b, r, t
+	for _, name in ipairs(SCENES) do
+		local window = _G[name]
+		if window and window.IsVisible and not (window.IsForbidden and window:IsForbidden()) and window:IsVisible() then
+			if not l then
+				l, b, r, t = Box(texture)
+				if not l then return false end
+			end
+			local wl, wb, wr, wt = Box(window)
+			if wl and l < wr and r > wl and b < wt and t > wb then return true end
+		end
+	end
+	return false
+end
+
 local function Wanted(texture, e)
 	local db = DB()
 	if not db or not db.enabled or not e.unit then return false end
 	if not db[Category(e.unit)] then return false end
 	if not texture:IsShown() or not BigEnough(texture) then return false end
-	return UnitExists(e.unit) and UnitIsVisible(e.unit)
+	if not (UnitExists(e.unit) and UnitIsVisible(e.unit)) then return false end
+	-- a window's own portrait stays: only a unit frame can lie under a window
+	if e.framed and Covered(texture) then
+		e.covered = true
+		return false
+	end
+	return true
 end
 
 -- The game's tint on the picture (grey dead, blue ghost, red low health,
@@ -278,8 +337,9 @@ local function Layout(texture, e)
 		-- The fade picture is opaque from FADE_EDGE of its radius out. It stays the
 		-- size of the portrait (a bigger picture runs past the game's mask, whose
 		-- edge pixels then smear outward as dark streaks) and is zoomed with
-		-- texture coordinates so its opaque edge lands on the model's edge.
-		local half = 0.5 * FADE_EDGE / square
+		-- texture coordinates so its opaque edge lands on the model's edge in a
+		-- window, on EDGE on a unit frame.
+		local half = 0.5 * FADE_EDGE / (e.framed and EDGE or square)
 		e.fade:SetTexCoord(0.5 - half, 0.5 + half, 0.5 - half, 0.5 + half)
 	else
 		model:SetAllPoints(texture)
@@ -508,6 +568,42 @@ Reload = function(texture)
 	if texture:IsVisible() then Refresh(texture) end
 end
 
+-- A window with a 3D scene came, went or moved (see SCENES): the models under
+-- it are put away, the ones it no longer covers are loaded again.
+local function Scenes()
+	for texture, e in pairs(entries) do
+		if e.framed and e.unit then
+			if e.shown then
+				if Covered(texture) then
+					e.covered = true
+					Flat(texture)
+				end
+			elseif e.covered and texture:IsVisible() and not Covered(texture) then
+				e.covered = nil
+				e.dirty = true
+				Refresh(texture)
+			end
+		end
+	end
+end
+
+-- Some of these windows are loaded on demand: each is hooked once it exists.
+local sceneHooked = {}
+local function HookScenes()
+	for _, name in ipairs(SCENES) do
+		local window = _G[name]
+		if window and not sceneHooked[name] and window.HookScript and not (window.IsForbidden and window:IsForbidden()) then
+			sceneHooked[name] = true
+			-- now, and once more when the game has placed the window
+			window:HookScript("OnShow", function()
+				Scenes()
+				C_Timer.After(0, Scenes)
+			end)
+			window:HookScript("OnHide", Scenes)
+		end
+	end
+end
+
 -- A target is loaded afresh with every new target, so nothing wrong lasts on
 -- it. A party member's portrait lasts for hours: whatever left it flat (the
 -- member out of sight when the group formed, a load that failed or never
@@ -557,6 +653,8 @@ local function Recheck()
 			end
 		end
 	end
+	-- a window with a 3D scene dragged over a unit frame, or off it
+	Scenes()
 end
 
 -- Hooks ---------------------------------------------------------------------------------
@@ -836,8 +934,12 @@ function ns.InitPortraits()
 		"PARTY_MEMBER_ENABLE" }) do
 		watcher:RegisterEvent(event)
 	end
+	watcher:RegisterEvent("ADDON_LOADED")
+	HookScenes()
 	watcher:SetScript("OnEvent", function(_, event, unit)
-		if event == "UNIT_HEALTH" or event == "UNIT_FLAGS" or event == "UNIT_CONNECTION" or event == "UNIT_FACTION" then
+		if event == "ADDON_LOADED" then
+			HookScenes()
+		elseif event == "UNIT_HEALTH" or event == "UNIT_FLAGS" or event == "UNIT_CONNECTION" or event == "UNIT_FACTION" then
 			StateChanged(unit)
 			if event == "UNIT_FACTION" then ColorChanged(unit) end
 		elseif event == "PLAYER_TARGET_CHANGED" then

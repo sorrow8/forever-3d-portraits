@@ -1,3 +1,8 @@
+# 1.0.13
+
+- No black shape over the character in the Transmogrify window (and the Dressing Room) when the window lies over your or your target's unit frame. While such a window covers a unit frame, the portrait under it is the game's flat picture.
+- No corner of the 3D model sticking out past the round frame on targets with a big head (a wing or a crest reached the corner of the model's square). The square is a little smaller now; the face and the dark edge around it keep their size.
+
 # 1.0.12
 
 - A portrait that showed an empty dark circle instead of a face loads its model again by itself.
